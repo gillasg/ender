@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#070b0d" />
+    <meta name="description" content="Ender Phase 1 - a browser FPV quadcopter flight arena." />
+    <title>ENDER // FPV Flight Arena</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23090d0f'/%3E%3Cpath d='M14 22h10l8 10 8-10h10' fill='none' stroke='%23ffb35c' stroke-width='3'/%3E%3Ccircle cx='32' cy='38' r='5' fill='%236ff0d0'/%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <div id="view-layer" aria-hidden="true"></div>
+      <canvas id="osd" class="osd-canvas" aria-hidden="true"></canvas>
+      <div id="hud" aria-hidden="true">
+        <button id="rec-pill" class="rec-pill" type="button">
+          <span class="rec-dot"></span><span id="rec-label">REC</span>
+        </button>
+        <div id="toast" class="toast"></div>
+      </div>
+      <main id="ui-root"></main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
