@@ -38,6 +38,9 @@ export const vnorm = (a: Vec3): Vec3 => {
 
 export const qIdentity = (): Quat => ({ x: 0, y: 0, z: 0, w: 1 });
 
+/** Inverse of a unit quaternion (world -> body when q is an orientation). */
+export const qconj = (q: Quat): Quat => ({ x: -q.x, y: -q.y, z: -q.z, w: q.w });
+
 export const qnormalize = (q: Quat): Quat => {
   const l = Math.hypot(q.x, q.y, q.z, q.w);
   if (l < 1e-9) return qIdentity();

@@ -16,7 +16,7 @@ export interface ShapingConfig {
   triggerExpo: number;
 }
 
-export const defaultShaping = (springHover = 0.482): ShapingConfig => ({
+export const defaultShaping = (springHover = 0.27): ShapingConfig => ({
   roll: { deadzone: 0.055, invert: false },
   pitch: { deadzone: 0.055, invert: false },
   yaw: { deadzone: 0.075, invert: false },

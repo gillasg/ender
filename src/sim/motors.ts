@@ -18,9 +18,10 @@ export const motorGeometry = (arm: number): MotorGeometry[] => [
 ];
 
 /**
- * Four independent brushless motors. Command maps to a target RPM, and RPM
- * approaches that target with a first-order lag (roughly 30 ms). Thrust rises
- * with RPM squared.
+ * Four independent brushless motors. Command maps to a target RPM through a
+ * slightly convex curve (real ESCs/Betaflight thrust linearization give usable
+ * resolution at low stick), and RPM approaches that target with a first-order
+ * lag. Thrust rises with RPM squared.
  */
 export class MotorBank {
   readonly config: MotorConfig;
@@ -38,13 +39,19 @@ export class MotorBank {
     this.voltageScale = 1;
   }
 
+  /** Motor RPM fraction commanded by a stick/mixer value in [0, 1]. */
+  rpmFractionForCommand(command: number): number {
+    const cmd = Math.min(1, Math.max(0, command));
+    return Math.pow(cmd, this.config.throttleExponent);
+  }
+
   update(commands: number[], dt: number, voltageScale: number): void {
     this.voltageScale = voltageScale;
     const alpha = 1 - Math.exp(-dt / Math.max(this.config.spoolTau, 0.001));
     for (let i = 0; i < 4; i++) {
       const cmd = Math.min(1, Math.max(0, commands[i] ?? 0));
       this.command[i] = cmd;
-      const target = cmd * this.config.maxRpm * voltageScale;
+      const target = this.rpmFractionForCommand(cmd) * this.config.maxRpm * voltageScale;
       this.rpm[i] += (target - this.rpm[i]) * alpha;
     }
   }

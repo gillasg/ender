@@ -1,5 +1,5 @@
-import { clamp, v3, vlen, vnorm, vscale, type Vec3 } from './math';
-import type { AeroConfig } from './types';
+import { clamp, qconj, qrotate, v3, vlen, type Quat, type Vec3 } from './math';
+import type { AeroConfig, DragAxisConfig } from './types';
 
 /** Deterministic wind field: steady vector plus two slow gust components. */
 export function windAt(time: number, cfg: AeroConfig): Vec3 {
@@ -12,17 +12,45 @@ export function windAt(time: number, cfg: AeroConfig): Vec3 {
   };
 }
 
+/** Drag along one body axis: linear plus quadratic, opposing the flow. */
+function dragAxis(component: number, axis: DragAxisConfig): number {
+  const speed = Math.abs(component);
+  if (speed < 1e-6) return 0;
+  return -Math.sign(component) * (axis.linear * speed + axis.quadratic * speed * speed);
+}
+
 /**
- * Linear + quadratic drag against the air-relative velocity, returned as a
- * force in newtons. The coefficients are tuned so a 0.65 kg 5-inch quad tops
- * out around 32 m/s in level flight.
+ * Body-frame linear + quadratic drag against the air-relative velocity,
+ * returned as a force in newtons. A 5" quad is not a sphere: the planform
+ * facing the airflow when pitched over is much larger than the edge-on frontal
+ * area, so drag is anisotropic in the body frame.
  */
-export function dragForce(velocity: Vec3, wind: Vec3, cfg: AeroConfig): Vec3 {
+export function dragForce(velocity: Vec3, wind: Vec3, quat: Quat, cfg: AeroConfig): Vec3 {
   const rel = { x: velocity.x - wind.x, y: velocity.y - wind.y, z: velocity.z - wind.z };
-  const speed = vlen(rel);
-  if (speed < 1e-4) return v3();
-  const magnitude = cfg.dragLinear * speed + cfg.dragQuadratic * speed * speed;
-  return vscale(vnorm(rel), -magnitude);
+  if (vlen(rel) < 1e-4) return v3();
+  const inverse = qconj(quat);
+  const body = qrotate(inverse, rel);
+  const drag = {
+    x: dragAxis(body.x, cfg.dragBody.lateral),
+    y: dragAxis(body.y, cfg.dragBody.vertical),
+    z: dragAxis(body.z, cfg.dragBody.forward),
+  };
+  return qrotate(quat, drag);
+}
+
+/** Body-frame axial (prop-disc normal) airspeed, positive moving along body +Y. */
+export function axialAirspeed(velocity: Vec3, wind: Vec3, quat: Quat): number {
+  const rel = { x: velocity.x - wind.x, y: velocity.y - wind.y, z: velocity.z - wind.z };
+  return qrotate(qconj(quat), rel).y;
+}
+
+/**
+ * Advance-ratio thrust loss: props unload as axial airspeed rises, which is
+ * what caps a real 5" quad around 45-55 m/s instead of letting it run away on
+ * its static thrust.
+ */
+export function thrustLossFactor(axialSpeed: number, cfg: AeroConfig): number {
+  return clamp(1 - cfg.thrustLossPerAirspeed * Math.abs(axialSpeed), cfg.thrustLossFloor, 1);
 }
 
 /** Ground effect multiplies rotor thrust as the quad gets within a rotor diameter of the floor. */

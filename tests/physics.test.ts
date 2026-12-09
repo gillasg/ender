@@ -11,7 +11,9 @@ import {
 import { defaultQuadConfig, flatWorld, type CollisionWorld } from '../src/sim/types';
 import { QuadSim } from '../src/sim/quad';
 import { Battery } from '../src/sim/battery';
-import { groundEffectFactor, propwash } from '../src/sim/aero';
+import { dragForce, groundEffectFactor, propwash } from '../src/sim/aero';
+import { dTermAlpha, RatePid } from '../src/sim/pid';
+import { motorGeometry } from '../src/sim/motors';
 import { shapeAxis, shapeThrottle, defaultShaping } from '../src/input/shaping';
 import { TelemetryRecorder } from '../src/app/telemetry';
 
@@ -187,6 +189,153 @@ describe('angle mode self-levelling', () => {
     expect(Math.abs(sim.attitude.roll)).toBeLessThan(2.5);
     expect(Math.abs(rad2deg(sim.angVel.z))).toBeLessThan(4);
     expect(sim.crashed).toBe(false);
+  });
+});
+
+describe('5-inch 6S airframe', () => {
+  it('has an 8:1 thrust-to-weight ratio and a 225 mm motor diagonal', () => {
+    const cfg = defaultQuadConfig();
+    const g = 9.80665;
+    const twr = (4 * cfg.motors.maxThrustPerMotor) / (cfg.mass * g);
+    expect(twr).toBeGreaterThanOrEqual(7);
+    expect(twr).toBeLessThanOrEqual(10);
+    expect(twr).toBeCloseTo(8, 1);
+
+    const geometry = motorGeometry(cfg.armLength);
+    const diagonal = Math.hypot(geometry[0].x - geometry[2].x, geometry[0].z - geometry[2].z);
+    expect(diagonal * 1000).toBeGreaterThan(210);
+    expect(diagonal * 1000).toBeLessThan(240);
+    expect(Math.abs(diagonal * 1000 - 225)).toBeLessThan(3);
+  });
+
+  it('hovers around a quarter stick instead of half stick', () => {
+    const sim = new QuadSim(defaultQuadConfig(), flatWorld());
+    const hover = sim.hoverThrottle();
+    expect(hover).toBeGreaterThan(0.22);
+    expect(hover).toBeLessThan(0.3);
+  });
+
+  it('puts the largest inertia on yaw and keeps roll/pitch light', () => {
+    const cfg = defaultQuadConfig();
+    expect(cfg.inertia.y).toBeGreaterThan(cfg.inertia.x);
+    expect(cfg.inertia.y).toBeGreaterThan(cfg.inertia.z);
+    expect(cfg.inertia.x).toBeLessThan(0.004);
+    expect(cfg.inertia.z).toBeLessThan(0.004);
+  });
+});
+
+describe('body-frame drag and top speed', () => {
+  it('uses anisotropic drag that is lowest head-on and highest through the plates', () => {
+    const cfg = defaultQuadConfig();
+    const noWind = { x: 0, y: 0, z: 0 };
+    const speed = 30;
+    const forward = vlen(dragForce({ x: 0, y: 0, z: -speed }, noWind, qIdentity(), cfg.aero));
+    const lateral = vlen(dragForce({ x: speed, y: 0, z: 0 }, noWind, qIdentity(), cfg.aero));
+    const vertical = vlen(dragForce({ x: 0, y: -speed, z: 0 }, noWind, qIdentity(), cfg.aero));
+    expect(lateral).toBeGreaterThan(forward);
+    expect(vertical).toBeGreaterThan(lateral);
+    // Frontal CdA = 2 * quadratic / rho, which must stay near a real 5" quad.
+    const frontalCdA = (2 * cfg.aero.dragBody.forward.quadratic) / 1.225;
+    expect(frontalCdA).toBeGreaterThan(0.006);
+    expect(frontalCdA).toBeLessThan(0.02);
+  });
+
+  it('reaches a realistic 45-60 m/s top speed at full throttle', () => {
+    const cfg = defaultQuadConfig();
+    const sim = new QuadSim(cfg, flatWorld());
+    sim.pos = { x: 0, y: 300, z: 0 };
+    sim.vel = { x: 0, y: 0, z: 0 };
+    sim.armed = true;
+    const attitude = qFromAxisAngle({ x: 1, y: 0, z: 0 }, (-70 * Math.PI) / 180);
+    let topSpeed = 0;
+    for (let i = 0; i < 500 * 7; i++) {
+      sim.quat = attitude;
+      sim.angVel = { x: 0, y: 0, z: 0 };
+      sim.step({ throttle: 1, roll: 0, pitch: 0, yaw: 0 }, 1 / 500);
+      topSpeed = Math.max(topSpeed, Math.hypot(sim.vel.x, sim.vel.z));
+    }
+    expect(sim.crashed).toBe(false);
+    expect(topSpeed).toBeGreaterThan(42);
+    expect(topSpeed).toBeLessThan(60);
+  });
+});
+
+describe('D-term filtering and feedforward', () => {
+  it('runs a Betaflight-class D-term cutoff instead of a 13 Hz lag', () => {
+    const cfg = defaultQuadConfig();
+    expect(cfg.pid.dTermCutoffHz).toBeGreaterThanOrEqual(75);
+    expect(cfg.pid.dTermCutoffHz).toBeLessThanOrEqual(150);
+    const alpha = dTermAlpha(1 / 500, cfg.pid.dTermCutoffHz);
+    expect(alpha).toBeGreaterThan(0.45);
+    expect(alpha).toBeLessThan(0.75);
+    // The old 12 ms filter was roughly 13 Hz and far slower per step.
+    expect(alpha).toBeGreaterThan(dTermAlpha(1 / 500, 13) * 3);
+    expect(dTermAlpha(1 / 500, 13)).toBeLessThan(0.2);
+  });
+
+  it('adds a transient setpoint feedforward kick', () => {
+    const gains = { kp: 0, ki: 0, kd: 0, ff: 0.000002 };
+    const pid = new RatePid();
+    const alpha = dTermAlpha(1 / 500, 100);
+    const kick = pid.update(400, 0, gains, 1 / 500, alpha);
+    expect(kick).toBeGreaterThan(0.1);
+    expect(kick).toBeLessThanOrEqual(1);
+    let settled = kick;
+    for (let i = 0; i < 60; i++) settled = pid.update(400, 0, gains, 1 / 500, alpha);
+    expect(Math.abs(settled)).toBeLessThan(kick * 0.2);
+  });
+
+  it('tracks a full-stick roll step crisply without ringing', () => {
+    const cfg = defaultQuadConfig();
+    const sim = new QuadSim(cfg, flatWorld());
+    sim.pos.y = 100;
+    sim.armed = true;
+    const hover = sim.hoverThrottle();
+    const target = cfg.rates.roll.maxRate;
+    let peak = 0;
+    let riseMs = -1;
+    let settleMs = -1;
+    for (let i = 0; i < 500 * 2; i++) {
+      sim.step({ throttle: hover, roll: i > 50 ? 1 : 0, pitch: 0, yaw: 0 }, 1 / 500);
+      const rate = Math.abs(rad2deg(-sim.angVel.z));
+      peak = Math.max(peak, rate);
+      const elapsed = (i - 50) * 2;
+      if (riseMs < 0 && rate > target * 0.9) riseMs = elapsed;
+      if (riseMs >= 0 && settleMs < 0 && Math.abs(rate - target) < target * 0.05) settleMs = elapsed;
+    }
+    expect(riseMs).toBeGreaterThan(0);
+    expect(riseMs).toBeLessThan(150);
+    expect(settleMs).toBeGreaterThan(0);
+    expect(settleMs).toBeLessThan(300);
+    expect(peak / target).toBeLessThan(1.25);
+    expect(peak / target).toBeGreaterThan(0.95);
+  });
+});
+
+describe('deterministic simulation', () => {
+  it('reproduces identical state for identical inputs', () => {
+    const run = () => {
+      const sim = new QuadSim(defaultQuadConfig(), flatWorld());
+      sim.pos.y = 300;
+      sim.armed = true;
+      for (let i = 0; i < 2000; i++) {
+        const t = i / 500;
+        sim.step(
+          {
+            throttle: 0.3 + 0.05 * Math.sin(t * 3.1),
+            roll: 0.15 * Math.sin(t * 4.7),
+            pitch: 0.1 * Math.cos(t * 3.3),
+            yaw: 0.12 * Math.sin(t * 2.2),
+          },
+          1 / 500,
+        );
+      }
+      return sim.snapshot();
+    };
+    const first = run();
+    const second = run();
+    expect(second).toEqual(first);
+    expect(JSON.stringify(second)).toBe(JSON.stringify(first));
   });
 });
 

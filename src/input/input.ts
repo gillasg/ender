@@ -44,7 +44,7 @@ export class InputManager {
   private lastFrame: InputFrame | null = null;
   private pressedButtons: number[] = [];
 
-  constructor(springHover = 0.485) {
+  constructor(springHover = 0.27) {
     this.shaping = defaultShaping(springHover);
   }
 

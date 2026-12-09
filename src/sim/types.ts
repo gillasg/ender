@@ -39,6 +39,8 @@ export interface PidGains {
   kp: number;
   ki: number;
   kd: number;
+  /** Setpoint feedforward weight, mixer units per deg/s^2 of filtered setpoint rate. */
+  ff: number;
 }
 
 export interface PidConfig {
@@ -47,6 +49,11 @@ export interface PidConfig {
   yaw: PidGains;
   /** Mixer authority: fraction of motor command per unit of PID output. */
   mixerGain: number;
+  /**
+   * First-order low-pass cutoff for the D term and setpoint feedforward, Hz.
+   * Betaflight's dynamic D-term filter sits around 75-150 Hz.
+   */
+  dTermCutoffHz: number;
 }
 
 export interface MotorConfig {
@@ -58,6 +65,12 @@ export interface MotorConfig {
   maxThrustPerMotor: number;
   /** Prop reaction torque per newton of thrust, Nm/N. */
   torquePerThrust: number;
+  /**
+   * Command-to-RPM curve exponent. 1 is a linear ESC; values below 1 add the
+   * low-throttle resolution real Betaflight "thrust linearization" provides,
+   * which is why a high-TWR 5" quad hovers well below half stick.
+   */
+  throttleExponent: number;
 }
 
 export interface BatteryConfig {
@@ -69,9 +82,37 @@ export interface BatteryConfig {
   maxCurrent: number;
 }
 
+export interface DragAxisConfig {
+  /** Linear (viscous) drag coefficient, N per m/s. */
+  linear: number;
+  /** Quadratic (pressure) drag coefficient, N per (m/s)^2. */
+  quadratic: number;
+}
+
+/**
+ * Body-frame drag. Airframes are not spheres: the planform seen from above is
+ * much larger than the edge-on frontal area, so vertical drag is higher than
+ * forward drag and lateral drag sits between them.
+ */
+export interface BodyDragConfig {
+  /** Along body +X (right/left). */
+  lateral: DragAxisConfig;
+  /** Along body +Y (up/down, top and bottom plates). */
+  vertical: DragAxisConfig;
+  /** Along body +/-Z (front/back). */
+  forward: DragAxisConfig;
+}
+
 export interface AeroConfig {
-  dragLinear: number;
-  dragQuadratic: number;
+  dragBody: BodyDragConfig;
+  /**
+   * Fraction of static thrust lost per m/s of axial (prop-disc normal)
+   * airspeed. Props unload as the advance ratio rises, which caps level speed
+   * the way a real 5" quad is capped.
+   */
+  thrustLossPerAirspeed: number;
+  /** Lower bound for the advance-ratio thrust loss factor. */
+  thrustLossFloor: number;
   angularDrag: number;
   groundEffectStrength: number;
   groundEffectHeight: number;
@@ -118,21 +159,29 @@ export interface StickFrame extends ControlInput {
 export const ZERO_CONTROL: ControlInput = { throttle: 0, roll: 0, pitch: 0, yaw: 0 };
 
 export const defaultQuadConfig = (): QuadConfig => {
+  // 5" 6S freestyle airframe: 650 g AUW, ~1.3 kgf per motor on a 5.1" prop,
+  // giving a punchy but flyable 8:1 thrust-to-weight ratio.
   const mass = 0.65;
-  const twr = 4.4;
+  const twr = 8.0;
   const maxThrustPerMotor = (twr * mass * 9.80665) / 4;
   return {
     mass,
-    inertia: { x: 0.0036, y: 0.0042, z: 0.0028 },
-    armLength: 0.118,
+    // Roll, yaw, pitch. Yaw has the largest inertia because all four motor and
+    // prop masses sit out on the arms; roll and pitch stay light so the rate
+    // loop snaps.
+    inertia: { x: 0.003, y: 0.0044, z: 0.0034 },
+    // Per-axis motor offset for a 5" frame: 2 * sqrt(2 * 0.0796^2) = 225 mm
+    // motor-to-motor diagonal.
+    armLength: 0.0796,
     collisionRadius: 0.22,
     ratePresets: RATE_PRESETS,
     rates: structuredClone(RATE_PRESETS.freestyle),
     pid: {
-      roll: { kp: 0.0022, ki: 0.00085, kd: 0.000022 },
-      pitch: { kp: 0.0024, ki: 0.0009, kd: 0.000024 },
-      yaw: { kp: 0.0031, ki: 0.0011, kd: 0.000012 },
+      roll: { kp: 0.0018, ki: 0.0009, kd: 0.00003, ff: 0.0000016 },
+      pitch: { kp: 0.0019, ki: 0.00095, kd: 0.000032, ff: 0.0000016 },
+      yaw: { kp: 0.003, ki: 0.0012, kd: 0.00002, ff: 0.000001 },
       mixerGain: 0.42,
+      dTermCutoffHz: 100,
     },
     motors: {
       count: 4,
@@ -140,6 +189,7 @@ export const defaultQuadConfig = (): QuadConfig => {
       spoolTau: 0.03,
       maxThrustPerMotor,
       torquePerThrust: 0.0115,
+      throttleExponent: 0.79,
     },
     battery: {
       cells: 6,
@@ -149,8 +199,15 @@ export const defaultQuadConfig = (): QuadConfig => {
       maxCurrent: 82,
     },
     aero: {
-      dragLinear: 0.055,
-      dragQuadratic: 0.019,
+      // CdA ~0.012 m^2 forward, ~0.017 m^2 lateral, ~0.026 m^2 through the
+      // top/bottom plates. The planform dominates once the quad pitches over.
+      dragBody: {
+        forward: { linear: 0.018, quadratic: 0.0075 },
+        lateral: { linear: 0.024, quadratic: 0.0105 },
+        vertical: { linear: 0.03, quadratic: 0.016 },
+      },
+      thrustLossPerAirspeed: 0.0035,
+      thrustLossFloor: 0.55,
       angularDrag: 0.0022,
       groundEffectStrength: 0.32,
       groundEffectHeight: 0.62,

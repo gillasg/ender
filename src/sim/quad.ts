@@ -1,5 +1,12 @@
 import { Battery, type BatteryState } from './battery';
-import { dragForce, groundEffectFactor, propwash, windAt } from './aero';
+import {
+  axialAirspeed,
+  dragForce,
+  groundEffectFactor,
+  propwash,
+  thrustLossFactor,
+  windAt,
+} from './aero';
 import {
   attitudeFromQuat,
   clamp,
@@ -16,7 +23,7 @@ import {
   type Vec3,
 } from './math';
 import { MotorBank, motorGeometry } from './motors';
-import { RatePid } from './pid';
+import { dTermAlpha, RatePid } from './pid';
 import { stickToRates, type RateSetpoint } from './rates';
 import {
   defaultQuadConfig,
@@ -109,14 +116,18 @@ export class QuadSim {
   /** Throttle command that balances weight with the current pack, for the spring throttle. */
   hoverThrottle(): number {
     const weight = this.config.mass * GRAVITY;
-    const nominalFraction = Math.sqrt(weight / (4 * this.config.motors.maxThrustPerMotor));
+    const motor = this.config.motors;
+    // Thrust is maxThrust * (command * voltageScale)^(2 * exponent), so invert
+    // that curve instead of assuming a linear command-to-thrust relationship.
+    const inverseExponent = 1 / (2 * motor.throttleExponent);
+    const nominalFraction = Math.pow(weight / (4 * motor.maxThrustPerMotor), inverseExponent);
     const fullPack = 4.2 * this.config.battery.cells;
     let command = nominalFraction;
     for (let i = 0; i < 4; i++) {
       const current = this.battery.currentForCommand(command);
       const loaded = this.battery.openCircuitVoltage - current * this.config.battery.internalResistance;
       const scale = Math.max(0.7, loaded / fullPack);
-      command = clamp(nominalFraction / scale, 0.3, 0.7);
+      command = clamp(nominalFraction / scale, 0.12, 0.75);
     }
     return command;
   }
@@ -240,9 +251,16 @@ export class QuadSim {
     const measuredYaw = -rad2deg(this.angVel.y);
     const measuredRoll = -rad2deg(this.angVel.z);
 
-    const uPitch = this.pitchPid.update(setpoint.pitch, measuredPitch, this.config.pid.pitch, dt);
-    const uYaw = this.yawPid.update(setpoint.yaw, measuredYaw, this.config.pid.yaw, dt);
-    const uRoll = this.rollPid.update(setpoint.roll, measuredRoll, this.config.pid.roll, dt);
+    const filterAlpha = dTermAlpha(dt, this.config.pid.dTermCutoffHz);
+    const uPitch = this.pitchPid.update(
+      setpoint.pitch,
+      measuredPitch,
+      this.config.pid.pitch,
+      dt,
+      filterAlpha,
+    );
+    const uYaw = this.yawPid.update(setpoint.yaw, measuredYaw, this.config.pid.yaw, dt, filterAlpha);
+    const uRoll = this.rollPid.update(setpoint.roll, measuredRoll, this.config.pid.roll, dt, filterAlpha);
 
     const throttle = this.control.throttle;
     const mix = this.config.pid.mixerGain;
@@ -267,12 +285,18 @@ export class QuadSim {
 
     const groundFactor = groundEffectFactor(height, this.config.aero);
     const densityFactor = clamp(1 - this.pos.y * 0.00005, 0.88, 1);
+    const wind = windAt(this.time, this.config.aero);
+    const airspeedFactor = thrustLossFactor(
+      axialAirspeed(this.vel, wind, this.quat),
+      this.config.aero,
+    );
 
     let force = { x: 0, y: -this.config.mass * GRAVITY, z: 0 };
     let torque = { x: 0, y: 0, z: 0 };
 
     for (let i = 0; i < 4; i++) {
-      const thrust = this.motors.thrust(i) * groundFactor * densityFactor;
+      const thrust =
+        this.motors.thrust(i) * groundFactor * densityFactor * airspeedFactor;
       const g = this.geometry[i];
       // Thrust acts along body +Y; torque = r x F.
       torque.x += -g.z * thrust;
@@ -281,10 +305,12 @@ export class QuadSim {
     }
 
     const bodyUp = this.upVector;
-    force = vadd(force, vscale(bodyUp, this.motors.totalThrust() * groundFactor * densityFactor));
+    force = vadd(
+      force,
+      vscale(bodyUp, this.motors.totalThrust() * groundFactor * densityFactor * airspeedFactor),
+    );
 
-    const wind = windAt(this.time, this.config.aero);
-    force = vadd(force, dragForce(this.vel, wind, this.config.aero));
+    force = vadd(force, dragForce(this.vel, wind, this.quat, this.config.aero));
 
     const prop = propwash(this.time, this.vel.y, Math.max(0, height), throttle, this.config.aero);
     force.y += prop.forceY;

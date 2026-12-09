@@ -30,7 +30,7 @@ export class DroneModel {
     stack.position.y = 0.012;
     this.group.add(stack);
 
-    const arm = 0.118;
+    const arm = 0.0796;
     const geometry = motorGeometry(arm);
     for (const g of geometry) {
       const length = Math.hypot(g.x, g.z);
